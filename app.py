@@ -1,8 +1,5 @@
-import base64
-import io
 import json
 import time
-import zipfile
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -61,18 +58,20 @@ if uploaded_file is not None:
                 res.raise_for_status()
                 job_id = res.json()["job_id"]
 
-                # Polling status tiap 3 detik
                 while True:
                     st_res = requests.get(f"{api_url}/status/{job_id}", timeout=15)
                     st_res.raise_for_status()
                     info = st_res.json()
 
                     if info["status"] == "done":
-                        status_box.info("Downloading separated stems...")
-                        dl_res = requests.get(f"{api_url}/download/{job_id}", timeout=120)
-                        dl_res.raise_for_status()
-                        st.session_state["zip_bytes"] = dl_res.content
-                        st.session_state["track_name"] = uploaded_file.name.rsplit(".", 1)[0]
+                        st.session_state["result"] = {
+                            "job_id": job_id,
+                            "api_url": api_url,
+                            "track_name": uploaded_file.name.rsplit(".", 1)[0],
+                            "metadata": info.get("metadata", {}),
+                            "stems": info.get("stems", []),
+                            "midi": info.get("midi", []),
+                        }
                         status_box.success("Processing complete. Mixer is ready.")
                         break
                     elif info["status"] == "error":
@@ -84,9 +83,8 @@ if uploaded_file is not None:
             except Exception as e:
                 status_box.error(f"An error occurred: {e}")
 
-# --- MULTITRACK MIXER (WEB AUDIO API) ---
-def render_mixer(stems_dict):
-    tracks_payload = []
+# --- MULTITRACK MIXER (DIRECT STREAM FROM COLAB) ---
+def render_mixer(base_url, job_id, stems_list):
     order = ["vocals", "drums", "bass", "other", "click"]
     colors = {
         "vocals": "#f43f5e",
@@ -95,25 +93,26 @@ def render_mixer(stems_dict):
         "other": "#10b981",
         "click": "#a855f7",
     }
+    stem_map = {f.rsplit(".", 1)[0]: f for f in stems_list}
+    tracks_payload = []
     for name in order:
-        if name in stems_dict:
-            b64 = base64.b64encode(stems_dict[name]["bytes"]).decode("utf-8")
+        if name in stem_map:
             tracks_payload.append({
                 "name": name.upper(),
                 "color": colors.get(name, "#64748b"),
-                "b64": b64,
+                "url": f"{base_url}/file/{job_id}/stems/{stem_map[name]}",
                 "defaultMuted": (name == "click")
             })
 
     tracks_json = json.dumps(tracks_payload)
-    height = 170 + len(tracks_payload) * 64
+    height = 175 + len(tracks_payload) * 64
 
     html_code = f"""
     <style>
       body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0e1117; color: #fafafa; margin: 0; padding: 12px; }}
       .mixer {{ background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 16px; }}
       .transport {{ display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }}
-      .btn-play {{ background: #238636; color: white; border: none; border-radius: 8px; padding: 10px 20px; font-weight: 600; cursor: pointer; min-width: 95px; }}
+      .btn-play {{ background: #238636; color: white; border: none; border-radius: 8px; padding: 10px 20px; font-weight: 600; cursor: pointer; min-width: 110px; }}
       .btn-play:disabled {{ background: #30363d; cursor: not-allowed; }}
       .seek {{ flex: 1; accent-color: #58a6ff; cursor: pointer; }}
       .time {{ font-family: monospace; font-size: 13px; color: #8b949e; min-width: 95px; text-align: right; }}
@@ -128,7 +127,7 @@ def render_mixer(stems_dict):
 
     <div class="mixer">
       <div class="transport">
-        <button id="playBtn" class="btn-play" disabled>Loading...</button>
+        <button id="playBtn" class="btn-play" disabled>Loading 0/{len(tracks_payload)}...</button>
         <input id="seekBar" class="seek" type="range" min="0" max="100" value="0" step="0.1" disabled />
         <div id="timeDisplay" class="time">0:00 / 0:00</div>
       </div>
@@ -175,7 +174,6 @@ def render_mixer(stems_dict):
           const row = document.createElement("div");
           row.className = "track";
           row.style.borderLeftColor = t.color;
-
           row.innerHTML = `
             <div class="track-name">${{t.name}}</div>
             <button class="btn-ms ${{state[i].muted ? 'mute-on' : ''}}" id="m-${{i}}">M</button>
@@ -267,14 +265,17 @@ def render_mixer(stems_dict):
 
       async function init() {{
         buildUI();
-        for (const t of TRACKS_DATA) {{
-          const bin = atob(t.b64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const buf = await ctx.decodeAudioData(bytes.buffer);
-          buffers.push(buf);
-          if (buf.duration > duration) duration = buf.duration;
-        }}
+        let loaded = 0;
+        const promises = TRACKS_DATA.map(async (t) => {{
+          const resp = await fetch(t.url);
+          const arr = await resp.arrayBuffer();
+          const buf = await ctx.decodeAudioData(arr);
+          loaded++;
+          playBtn.textContent = `Loading ${{loaded}}/${{TRACKS_DATA.length}}...`;
+          return buf;
+        }});
+        buffers = await Promise.all(promises);
+        duration = Math.max(...buffers.map(b => b.duration));
         seekBar.max = duration;
         seekBar.disabled = false;
         playBtn.disabled = false;
@@ -288,66 +289,38 @@ def render_mixer(stems_dict):
     components.html(html_code, height=height)
 
 # --- DISPLAY RESULTS ---
-if "zip_bytes" in st.session_state:
-    stems_dict = {}
-    midi_dict = {}
-    metadata = {}
+if "result" in st.session_state:
+    res = st.session_state["result"]
+    base = res["api_url"]
+    jid = res["job_id"]
+    meta = res["metadata"]
 
-    with zipfile.ZipFile(io.BytesIO(st.session_state["zip_bytes"])) as zf:
-        for fname in zf.namelist():
-            if fname == "metadata.json":
-                metadata = json.loads(zf.read(fname).decode("utf-8"))
-            elif fname.startswith("stems/"):
-                base = fname.split("/", 1)[1]
-                stem_key = base.rsplit(".", 1)[0]
-                ext = base.rsplit(".", 1)[1]
-                stems_dict[stem_key] = {"bytes": zf.read(fname), "ext": ext, "fname": base}
-            elif fname.startswith("midi/"):
-                base = fname.split("/", 1)[1]
-                midi_dict[base] = zf.read(fname)
-
-    # Metrics Row: BPM, Key, & Download All
     st.divider()
     c1, c2, c3 = st.columns([1, 1, 2])
-    c1.metric("BPM", metadata.get("bpm", "-"))
-    c2.metric("Key", metadata.get("key", "-"))
+    c1.metric("BPM", meta.get("bpm", "-"))
+    c2.metric("Key", meta.get("key", "-"))
     with c3:
         st.write("")
-        st.download_button(
-            label="Download All (Stems + MIDI ZIP)",
-            data=st.session_state["zip_bytes"],
-            file_name=f"{st.session_state['track_name']}_stems.zip",
-            mime="application/zip",
+        st.link_button(
+            "Download All (Stems + MIDI ZIP)",
+            f"{base}/download/{jid}",
             use_container_width=True
         )
 
-    # Multitrack Mixer
     st.subheader("Multitrack Mixer")
     st.caption("Tip: The click track is muted by default. Click 'M' to toggle the metronome.")
-    render_mixer(stems_dict)
+    render_mixer(base, jid, res["stems"])
 
-    # Download Individual Stems & MIDI
     st.subheader("Download Individual Stems")
-    cols = st.columns(len(stems_dict))
-    for idx, (k, v) in enumerate(stems_dict.items()):
+    cols = st.columns(len(res["stems"]))
+    for idx, fname in enumerate(res["stems"]):
+        label = fname.rsplit(".", 1)[0].capitalize()
         with cols[idx]:
-            st.download_button(
-                label=k.capitalize(),
-                data=v["bytes"],
-                file_name=f"{st.session_state['track_name']}_{v['fname']}",
-                mime=f"audio/{v['ext']}",
-                use_container_width=True
-            )
+            st.link_button(label, f"{base}/file/{jid}/stems/{fname}", use_container_width=True)
 
-    if midi_dict:
+    if res["midi"]:
         st.subheader("Download MIDI (DAW-Ready)")
-        mcols = st.columns(len(midi_dict))
-        for idx, (mname, mbytes) in enumerate(midi_dict.items()):
+        mcols = st.columns(len(res["midi"]))
+        for idx, mname in enumerate(res["midi"]):
             with mcols[idx]:
-                st.download_button(
-                    label=mname,
-                    data=mbytes,
-                    file_name=f"{st.session_state['track_name']}_{mname}",
-                    mime="audio/midi",
-                    use_container_width=True
-                )
+                st.link_button(mname, f"{base}/file/{jid}/midi/{mname}", use_container_width=True)
