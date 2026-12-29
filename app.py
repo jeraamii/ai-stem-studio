@@ -11,6 +11,13 @@ st.caption("Sequencer-Grade Stem Separator • Live Backing Track • Drum GM MI
 if "loaded_mixers" not in st.session_state:
     st.session_state["loaded_mixers"] = set()
 
+    def format_duration(seconds):
+        if seconds is None or seconds == "-":
+            return "-"
+        total = int(round(float(seconds)))
+        mins, secs = divmod(total, 60)
+        return f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
+
 # --- SIDEBAR ---
 with st.sidebar:
     st.header("Backend Configuration")
@@ -150,6 +157,9 @@ if uploaded_files:
                             job["status"] = info["status"]
                             job["stage"] = info.get("stage", "")
                             if info["status"] == "done":
+                                meta_done = info.get("metadata", {})
+                                if "process_seconds" in meta_done:
+                                    job["stage"] = f"Completed in {format_duration(meta_done['process_seconds'])}"
                                 completed_results.append({
                                     "job_id": job["job_id"],
                                     "api_url": api_url,
@@ -438,7 +448,7 @@ if "results" in st.session_state and st.session_state["results"]:
     c1.metric("BPM", meta.get("bpm", "-"))
     c2.metric("Key", meta.get("key", "-"))
     c3.metric("Count-In", f"+{meta.get('count_in_seconds', 0)}s" if meta.get("count_in_added") else "Off")
-    c4.metric("Time", f"{meta.get('process_seconds', '-')}s")
+    c4.metric("Time", format_duration(meta.get("process_seconds")))
     with c5:
         st.write("")
         st.link_button(
