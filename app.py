@@ -11,12 +11,12 @@ st.caption("Sequencer-Grade Stem Separator • Live Backing Track • Drum GM MI
 if "loaded_mixers" not in st.session_state:
     st.session_state["loaded_mixers"] = set()
 
-    def format_duration(seconds):
-        if seconds is None or seconds == "-":
-            return "-"
-        total = int(round(float(seconds)))
-        mins, secs = divmod(total, 60)
-        return f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
+def format_duration(seconds):
+    if seconds is None or seconds == "-":
+        return "-"
+    total = int(round(float(seconds)))
+    mins, secs = divmod(total, 60)
+    return f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
 
 # --- SIDEBAR ---
 with st.sidebar:
