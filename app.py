@@ -8,7 +8,8 @@ st.set_page_config(page_title="StemFlow AI", layout="wide")
 st.markdown("""
 <style>
 div[data-testid="stSelectbox"] input {
-    display: none !important;
+    caret-color: transparent !important;
+    cursor: pointer !important;
 }
 div[data-testid="stSelectbox"] div[data-baseweb="select"],
 div[data-testid="stSelectbox"] div[data-baseweb="select"] * {
