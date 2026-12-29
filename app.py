@@ -5,6 +5,17 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 st.set_page_config(page_title="StemFlow AI", layout="wide")
+st.markdown("""
+<style>
+div[data-testid="stSelectbox"] input {
+    display: none !important;
+}
+div[data-testid="stSelectbox"] div[data-baseweb="select"],
+div[data-testid="stSelectbox"] div[data-baseweb="select"] * {
+    cursor: pointer !important;
+}
+</style>
+""", unsafe_allow_html=True)
 st.title("StemFlow AI")
 st.caption("Sequencer-Grade Stem Studio • Drum-Safe Transpose • Voice Cue Guide • Chord Chart • Setlist LUFS")
 
