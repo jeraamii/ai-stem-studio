@@ -47,22 +47,41 @@ if uploaded_file is not None:
         if not api_url:
             st.error("Please paste your Cloudflare URL from Colab in the left sidebar.")
         else:
-            with st.spinner("Processing track on Colab GPU (Stems + BPM/Key + Click/MIDI)..."):
-                try:
-                    files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
-                    data = {
-                        "audio_format": audio_format,
-                        "add_click": str(add_click).lower(),
-                        "extract_midi": str(extract_midi).lower(),
-                    }
-                    res = requests.post(f"{api_url}/separate", files=files, data=data, timeout=600)
-                    res.raise_for_status()
+            status_box = st.empty()
+            try:
+                status_box.info("Uploading audio to Colab backend...")
+                files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
+                data = {
+                    "audio_format": audio_format,
+                    "add_click": str(add_click).lower(),
+                    "extract_midi": str(extract_midi).lower(),
+                }
+                res = requests.post(f"{api_url}/separate", files=files, data=data, timeout=60)
+                res.raise_for_status()
+                job_id = res.json()["job_id"]
 
-                    st.session_state["zip_bytes"] = res.content
-                    st.session_state["track_name"] = uploaded_file.name.rsplit(".", 1)[0]
-                    st.success("Processing complete. Mixer is ready.")
-                except Exception as e:
-                    st.error(f"An error occurred during processing: {e}")
+                # Polling status tiap 3 detik
+                while True:
+                    st_res = requests.get(f"{api_url}/status/{job_id}", timeout=15)
+                    st_res.raise_for_status()
+                    info = st_res.json()
+
+                    if info["status"] == "done":
+                        status_box.info("Downloading separated stems...")
+                        dl_res = requests.get(f"{api_url}/download/{job_id}", timeout=120)
+                        dl_res.raise_for_status()
+                        st.session_state["zip_bytes"] = dl_res.content
+                        st.session_state["track_name"] = uploaded_file.name.rsplit(".", 1)[0]
+                        status_box.success("Processing complete. Mixer is ready.")
+                        break
+                    elif info["status"] == "error":
+                        status_box.error(f"Backend error: {info.get('error')}")
+                        break
+                    else:
+                        status_box.info(f"Processing on Colab GPU: {info.get('stage')}")
+                        time.sleep(3)
+            except Exception as e:
+                status_box.error(f"An error occurred: {e}")
 
 # --- MULTITRACK MIXER (WEB AUDIO API) ---
 def render_mixer(stems_dict):
