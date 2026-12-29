@@ -6,45 +6,48 @@ import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
-st.set_page_config(page_title="Mini Moises AI", page_icon="🎛️", layout="wide")
-st.title("🎛️ Mini Moises AI")
-st.caption("Stem Separator • Multitrack Mixer • BPM & Key • Audio-to-MIDI")
+st.set_page_config(page_title="StemFlow AI", layout="wide")
+st.title("StemFlow AI")
+st.caption("Stem Separator • Multitrack Mixer • BPM & Key Detection • Audio-to-MIDI")
 
 # --- SIDEBAR ---
 with st.sidebar:
-    st.header("⚙️ Backend Config")
+    st.header("Backend Configuration")
     api_url = st.text_input(
         "Colab API URL",
         placeholder="https://xxxx.trycloudflare.com"
     ).rstrip("/")
 
-    audio_format = st.radio("Format Audio", ["mp3", "wav"], index=0)
+    audio_format = st.radio("Output Format", ["mp3", "wav"], index=0)
     add_click = st.checkbox("Generate Smart Click Track", value=True)
-    extract_midi = st.checkbox("Extract MIDI (Bass, Other, Vocals)", value=False,
-                               help="Menambah waktu proses ~20-40 detik")
+    extract_midi = st.checkbox(
+        "Extract MIDI (Bass, Other, Vocals)",
+        value=False,
+        help="Adds approximately 20-40 seconds to processing time."
+    )
 
-    if st.button("Cek Koneksi Backend", use_container_width=True):
+    if st.button("Test Backend Connection", use_container_width=True):
         if not api_url:
-            st.warning("Masukin URL Colab dulu.")
+            st.warning("Please enter the Colab API URL first.")
         else:
             try:
                 r = requests.get(f"{api_url}/health", timeout=5)
                 if r.status_code == 200:
-                    st.success("Backend Colab terhubung!")
+                    st.success("Connected to Colab backend.")
                 else:
-                    st.error(f"Status: {r.status_code}")
+                    st.error(f"Connection failed (Status: {r.status_code}).")
             except Exception as e:
-                st.error(f"Gagal konek: {e}")
+                st.error(f"Connection error: {e}")
 
-# --- UPLOAD & PROSES ---
-uploaded_file = st.file_uploader("Upload lagu (MP3 / WAV / M4A)", type=["mp3", "wav", "m4a"])
+# --- UPLOAD & PROCESS ---
+uploaded_file = st.file_uploader("Upload audio file (MP3 / WAV / M4A)", type=["mp3", "wav", "m4a"])
 
 if uploaded_file is not None:
-    if st.button("🚀 Proses Lagu", type="primary", use_container_width=True):
+    if st.button("Process Track", type="primary", use_container_width=True):
         if not api_url:
-            st.error("Tempel dulu URL Cloudflare dari Colab di sidebar kiri.")
+            st.error("Please paste your Cloudflare URL from Colab in the left sidebar.")
         else:
-            with st.spinner("Lagi proses di GPU Colab (Stems + BPM/Key + Click/MIDI)..."):
+            with st.spinner("Processing track on Colab GPU (Stems + BPM/Key + Click/MIDI)..."):
                 try:
                     files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
                     data = {
@@ -57,11 +60,11 @@ if uploaded_file is not None:
 
                     st.session_state["zip_bytes"] = res.content
                     st.session_state["track_name"] = uploaded_file.name.rsplit(".", 1)[0]
-                    st.success("Selesai! Mixer siap dipakai.")
+                    st.success("Processing complete. Mixer is ready.")
                 except Exception as e:
-                    st.error(f"Terjadi error saat proses: {e}")
+                    st.error(f"An error occurred during processing: {e}")
 
-# --- FUNGSI RENDER MULTITRACK MIXER (WEB AUDIO API) ---
+# --- MULTITRACK MIXER (WEB AUDIO API) ---
 def render_mixer(stems_dict):
     tracks_payload = []
     order = ["vocals", "drums", "bass", "other", "click"]
@@ -203,7 +206,7 @@ def render_mixer(stems_dict):
         }});
         updateGains();
         isPlaying = true;
-        playBtn.textContent = "⏸ Pause";
+        playBtn.textContent = "Pause";
         tick();
       }}
 
@@ -215,7 +218,7 @@ def render_mixer(stems_dict):
           isPlaying = false;
           pauseOffset = 0;
           seekBar.value = 0;
-          playBtn.textContent = "▶ Play";
+          playBtn.textContent = "Play";
           timeDisplay.textContent = `0:00 / ${{fmt(duration)}}`;
           return;
         }}
@@ -229,7 +232,7 @@ def render_mixer(stems_dict):
           pauseOffset = ctx.currentTime - startTime;
           stopSources();
           isPlaying = false;
-          playBtn.textContent = "▶ Play";
+          playBtn.textContent = "Play";
         }} else {{
           startPlayback(pauseOffset);
         }}
@@ -255,7 +258,7 @@ def render_mixer(stems_dict):
         seekBar.max = duration;
         seekBar.disabled = false;
         playBtn.disabled = false;
-        playBtn.textContent = "▶ Play";
+        playBtn.textContent = "Play";
         timeDisplay.textContent = `0:00 / ${{fmt(duration)}}`;
       }}
 
@@ -264,7 +267,7 @@ def render_mixer(stems_dict):
     """
     components.html(html_code, height=height)
 
-# --- TAMPILKAN HASIL ---
+# --- DISPLAY RESULTS ---
 if "zip_bytes" in st.session_state:
     stems_dict = {}
     midi_dict = {}
@@ -283,15 +286,15 @@ if "zip_bytes" in st.session_state:
                 base = fname.split("/", 1)[1]
                 midi_dict[base] = zf.read(fname)
 
-    # Baris Metrik: BPM, Key, & Download All
+    # Metrics Row: BPM, Key, & Download All
     st.divider()
     c1, c2, c3 = st.columns([1, 1, 2])
-    c1.metric("🥁 BPM", metadata.get("bpm", "-"))
-    c2.metric("🎹 Key", metadata.get("key", "-"))
+    c1.metric("BPM", metadata.get("bpm", "-"))
+    c2.metric("Key", metadata.get("key", "-"))
     with c3:
         st.write("")
         st.download_button(
-            label="⬇️ Download Semua (Stems + MIDI ZIP)",
+            label="Download All (Stems + MIDI ZIP)",
             data=st.session_state["zip_bytes"],
             file_name=f"{st.session_state['track_name']}_stems.zip",
             mime="application/zip",
@@ -299,17 +302,17 @@ if "zip_bytes" in st.session_state:
         )
 
     # Multitrack Mixer
-    st.subheader("🎛️ Multitrack Mixer")
-    st.caption("Tip: Click track default-nya di-Mute (M). Klik M untuk menyalakan metronom.")
+    st.subheader("Multitrack Mixer")
+    st.caption("Tip: The click track is muted by default. Click 'M' to toggle the metronome.")
     render_mixer(stems_dict)
 
     # Download Individual Stems & MIDI
-    st.subheader("📂 Download Per Trek")
+    st.subheader("Download Individual Stems")
     cols = st.columns(len(stems_dict))
     for idx, (k, v) in enumerate(stems_dict.items()):
         with cols[idx]:
             st.download_button(
-                label=f"🎵 {k.capitalize()}",
+                label=k.capitalize(),
                 data=v["bytes"],
                 file_name=f"{st.session_state['track_name']}_{v['fname']}",
                 mime=f"audio/{v['ext']}",
@@ -317,12 +320,12 @@ if "zip_bytes" in st.session_state:
             )
 
     if midi_dict:
-        st.subheader("🎹 Download MIDI (Siap Drag ke Logic Pro)")
+        st.subheader("Download MIDI (DAW-Ready)")
         mcols = st.columns(len(midi_dict))
         for idx, (mname, mbytes) in enumerate(midi_dict.items()):
             with mcols[idx]:
                 st.download_button(
-                    label=f"🎼 {mname}",
+                    label=mname,
                     data=mbytes,
                     file_name=f"{st.session_state['track_name']}_{mname}",
                     mime="audio/midi",
