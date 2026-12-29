@@ -265,22 +265,27 @@ def render_mixer(base_url, job_id, stems_list):
 
       async function init() {{
         buildUI();
-        let loaded = 0;
-        const promises = TRACKS_DATA.map(async (t) => {{
-          const resp = await fetch(t.url);
-          const arr = await resp.arrayBuffer();
-          const buf = await ctx.decodeAudioData(arr);
-          loaded++;
-          playBtn.textContent = `Loading ${{loaded}}/${{TRACKS_DATA.length}}...`;
-          return buf;
-        }});
-        buffers = await Promise.all(promises);
-        duration = Math.max(...buffers.map(b => b.duration));
-        seekBar.max = duration;
-        seekBar.disabled = false;
-        playBtn.disabled = false;
-        playBtn.textContent = "Play";
-        timeDisplay.textContent = `0:00 / ${{fmt(duration)}}`;
+        try {{
+          for (let i = 0; i < TRACKS_DATA.length; i++) {{
+            const t = TRACKS_DATA[i];
+            playBtn.textContent = `Loading ${{i + 1}}/${{TRACKS_DATA.length}}...`;
+            const resp = await fetch(t.url, {{ mode: "cors" }});
+            if (!resp.ok) throw new Error(`HTTP ${{resp.status}} on ${{t.name}}`);
+            const arr = await resp.arrayBuffer();
+            const buf = await ctx.decodeAudioData(arr);
+            buffers.push(buf);
+            if (buf.duration > duration) duration = buf.duration;
+          }}
+          seekBar.max = duration;
+          seekBar.disabled = false;
+          playBtn.disabled = false;
+          playBtn.textContent = "Play";
+          timeDisplay.textContent = `0:00 / ${{fmt(duration)}}`;
+        }} catch (err) {{
+          playBtn.textContent = "Load Error";
+          timeDisplay.textContent = err.message;
+          console.error("Mixer load error:", err);
+        }}
       }}
 
       init();
