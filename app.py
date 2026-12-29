@@ -6,10 +6,11 @@ import streamlit.components.v1 as components
 
 st.set_page_config(page_title="StemFlow AI", layout="wide")
 st.title("StemFlow AI")
-st.caption("Sequencer-Grade Stem Separator • Live Backing Track • Drum GM MIDI • Accented Click & Tempo Map")
+st.caption("Sequencer-Grade Stem Studio • Drum-Safe Transpose • Voice Cue Guide • Chord Chart • Setlist LUFS")
 
 if "loaded_mixers" not in st.session_state:
     st.session_state["loaded_mixers"] = set()
+
 
 def format_duration(seconds):
     if seconds is None or seconds == "-":
@@ -17,6 +18,13 @@ def format_duration(seconds):
     total = int(round(float(seconds)))
     mins, secs = divmod(total, 60)
     return f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
+
+
+def fmt_mmss(seconds):
+    total = int(round(float(seconds)))
+    mins, secs = divmod(max(0, total), 60)
+    return f"{mins}:{secs:02d}"
+
 
 # --- SIDEBAR ---
 with st.sidebar:
@@ -49,28 +57,82 @@ with st.sidebar:
 
     split_lead_backing = st.checkbox(
         "Split Lead vs Backing Vocals (+ Live Backing Track)",
-        value=False,
+        value=True,
         help="Generates lead_vocals, backing_vocals, and no_lead_vocals (stage-ready backing track keeping harmonies intact)."
     )
 
     st.divider()
-    st.subheader("Sequencer & DAW Outputs")
-    add_click = st.checkbox("Generate 44.1 kHz Accented Click + Tempo Map", value=True)
+    st.subheader("Key & Tempo (Drum-Safe)")
+    transpose_semitones = st.slider(
+        "Transpose Key (Semitones)",
+        min_value=-6, max_value=6, value=0, step=1,
+        help="Shifts only tonal stems + vocals (formant-preserved). Drum kit stays 100% untouched."
+    )
+    tempo_pct = st.slider(
+        "Tempo Shift (%)",
+        min_value=-20, max_value=20, value=0, step=1,
+        help="Auto-syncs all stems, click, guide, chords, and MIDI files."
+    )
+
+    st.divider()
+    st.subheader("Sequencer, Guide & Chords")
+    add_click = st.checkbox("44.1 kHz True-Downbeat Click + Tempo Map Markers", value=True)
     add_count_in = st.checkbox(
         "Add 1-Bar Count-In (Syncs all stems & MIDI)",
         value=False,
         disabled=not add_click
     )
+    add_voice_guide = st.checkbox(
+        "Auto-Section + Voice Cue Guide Track",
+        value=True,
+        help="Generates IEM guide cues ('Chorus... 2, 3, 4') 1 bar before each section and embeds DAW markers in tempo_map.mid."
+    )
+    guide_voice_label = st.selectbox(
+        "Guide Voice",
+        ["Female (US English)", "Male (US English)"],
+        index=0,
+        disabled=not add_voice_guide
+    )
+    guide_voice = "female_en" if guide_voice_label.startswith("Female") else "male_en"
+
+    extract_chords = st.checkbox(
+        "Auto Chord Chart (chords.txt + chords.mid)",
+        value=True,
+        help="Stem-aware chord & slash-chord detection aligned to bars."
+    )
     extract_drum_midi = st.checkbox(
         "Extract Drum-to-MIDI (GM Map -> drums.mid)",
         value=True,
-        disabled=not split_drums,
-        help="Converts 6 drum stems into a single drums.mid file (Channel 10, velocity, high/mid/low toms, open/closed HH). ~2s."
+        disabled=not split_drums
     )
     extract_midi = st.checkbox(
         "Extract Melody MIDI (Bass, Guitar, Piano, Other, Vocals)",
         value=False,
         help="Adds ~25-45 seconds per track on L4 GPU."
+    )
+
+    st.divider()
+    st.subheader("Stage Bounce & Loudness")
+    normalize_lufs = st.checkbox(
+        "Setlist Loudness Match (Linked-Gain LUFS)",
+        value=True,
+        help="Matches song loudness across your setlist while preserving exact balance between all stems."
+    )
+    target_lufs = st.slider(
+        "Target Loudness (LUFS)",
+        min_value=-18.0, max_value=-10.0, value=-14.0, step=0.5,
+        disabled=not normalize_lufs
+    )
+    export_live_lr = st.checkbox(
+        "Export Live L/R Split Track (Click+Guide L / Backing R)",
+        value=True,
+        help="Backup stage track ready for direct phone/iPad playback."
+    )
+    minus_one = st.multiselect(
+        "Custom Minus-One Tracks",
+        ["No Drums", "No Bass", "No Guitar", "No Piano"],
+        default=[],
+        help="Extra practice mixes excluding the selected instrument."
     )
 
     st.divider()
@@ -83,7 +145,7 @@ with st.sidebar:
     save_zip_to_drive = st.checkbox(
         "Also save duplicate .ZIP to Google Drive",
         value=False,
-        help="Raw stems/ and midi/ folders are already saved to Drive. Keep unchecked to save Drive storage."
+        help="Raw stems/, midi/, and chords.txt are already saved to Drive. Keep unchecked to save storage."
     )
 
     if st.button("Test Backend Connection", use_container_width=True):
@@ -94,10 +156,14 @@ with st.sidebar:
                 r = requests.get(f"{api_url}/health", timeout=5)
                 if r.status_code == 200:
                     h = r.json()
-                    drive_txt = "Drive mounted" if h.get("drive_mounted") else "Drive NOT mounted"
-                    pf = h.get("perf_flags", {})
-                    fp16_txt = "FP16 ON" if pf.get("autocast") else "FP16 default"
-                    st.success(f"Connected ({drive_txt} • {fp16_txt}).")
+                    parts = [
+                        "Drive ON" if h.get("drive_mounted") else "Drive OFF",
+                        "FP16 ON" if h.get("perf_flags", {}).get("autocast") else "FP16 default",
+                        "RB OK" if h.get("rubberband", {}).get("available") else "RB missing",
+                        "TTS OK" if h.get("tts_ready") else "TTS missing",
+                        "LUFS OK" if h.get("lufs_ready") else "LUFS fallback",
+                    ]
+                    st.success("Connected (" + " • ".join(parts) + ").")
                 else:
                     st.error(f"Connection failed (Status: {r.status_code}).")
             except Exception as e:
@@ -128,10 +194,19 @@ if uploaded_files:
                         "split_drums": str(split_drums).lower(),
                         "no_vocals_mode": no_vocals_mode,
                         "split_lead_backing": str(split_lead_backing).lower(),
+                        "transpose_semitones": str(transpose_semitones),
+                        "tempo_pct": str(tempo_pct),
                         "add_click": str(add_click).lower(),
                         "add_count_in": str(add_count_in and add_click).lower(),
+                        "add_voice_guide": str(add_voice_guide).lower(),
+                        "guide_voice": guide_voice,
+                        "extract_chords": str(extract_chords).lower(),
                         "extract_drum_midi": str(extract_drum_midi and split_drums).lower(),
                         "extract_midi": str(extract_midi).lower(),
+                        "normalize_lufs": str(normalize_lufs).lower(),
+                        "target_lufs": str(target_lufs),
+                        "export_live_lr": str(export_live_lr).lower(),
+                        "minus_one": json.dumps(minus_one),
                         "save_zip_to_drive": str(save_zip_to_drive).lower(),
                     }
                     res = requests.post(f"{api_url}/separate", files=files, data=data, timeout=120)
@@ -164,9 +239,10 @@ if uploaded_files:
                                     "job_id": job["job_id"],
                                     "api_url": api_url,
                                     "track_name": job["track_name"],
-                                    "metadata": info.get("metadata", {}),
+                                    "metadata": meta_done,
                                     "stems": info.get("stems", []),
                                     "midi": info.get("midi", []),
+                                    "docs": info.get("docs", []),
                                     "warnings": info.get("warnings", []),
                                     "saved_to_drive": info.get("saved_to_drive", False),
                                 })
@@ -197,28 +273,38 @@ if uploaded_files:
             except Exception as e:
                 status_box.error(f"An error occurred: {e}")
 
+
 # --- MULTITRACK MIXER (DIRECT STREAM FROM COLAB) ---
 def render_mixer(base_url, job_id, stems_list):
     order = [
         "vocals", "lead_vocals", "backing_vocals", "no_lead_vocals", "no_vocals",
         "guitar", "piano", "bass", "other",
-        "drums", "kick", "snare", "toms", "hh", "ride", "crash", "click"
+        "drums", "kick", "snare", "toms", "hh", "ride", "crash",
+        "no_drums", "no_bass", "no_guitar", "no_piano",
+        "click", "guide", "live_split_LR"
     ]
     colors = {
         "vocals": "#f43f5e", "lead_vocals": "#fb7185", "backing_vocals": "#fda4af",
         "no_lead_vocals": "#cbd5e1", "no_vocals": "#94a3b8",
         "guitar": "#ec4899", "piano": "#06b6d4", "bass": "#3b82f6", "other": "#10b981",
         "drums": "#f59e0b", "kick": "#ef4444", "snare": "#f97316", "toms": "#eab308",
-        "hh": "#84cc16", "ride": "#14b8a6", "crash": "#6366f1", "click": "#a855f7",
+        "hh": "#84cc16", "ride": "#14b8a6", "crash": "#6366f1",
+        "no_drums": "#64748b", "no_bass": "#64748b", "no_guitar": "#64748b", "no_piano": "#64748b",
+        "click": "#a855f7", "guide": "#c084fc", "live_split_LR": "#38bdf8",
     }
     stem_map = {f.rsplit(".", 1)[0]: f for f in stems_list}
     has_split_drums = "kick" in stem_map
     has_split_vocals = "lead_vocals" in stem_map
+    always_muted = {
+        "click", "guide", "live_split_LR",
+        "no_vocals", "no_lead_vocals",
+        "no_drums", "no_bass", "no_guitar", "no_piano"
+    }
     tracks_payload = []
     for name in order:
         if name in stem_map:
             default_muted = (
-                (name in ["click", "no_vocals", "no_lead_vocals"])
+                (name in always_muted)
                 or (name == "drums" and has_split_drums)
                 or (name == "vocals" and has_split_vocals)
             )
@@ -242,7 +328,7 @@ def render_mixer(base_url, job_id, stems_list):
       .seek {{ flex: 1; accent-color: #58a6ff; cursor: pointer; }}
       .time {{ font-family: monospace; font-size: 13px; color: #8b949e; min-width: 95px; text-align: right; }}
       .track {{ display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #0d1117; border-radius: 8px; margin-bottom: 8px; border-left: 4px solid #58a6ff; }}
-      .track-name {{ width: 125px; font-weight: 700; font-size: 12px; letter-spacing: 0.4px; }}
+      .track-name {{ width: 130px; font-weight: 700; font-size: 12px; letter-spacing: 0.4px; }}
       .btn-ms {{ width: 32px; height: 32px; border-radius: 6px; border: 1px solid #30363d; background: #21262d; color: #c9d1d9; font-weight: 700; cursor: pointer; }}
       .btn-ms.mute-on {{ background: #da3633; color: white; border-color: #da3633; }}
       .btn-ms.solo-on {{ background: #d29922; color: black; border-color: #d29922; }}
@@ -418,6 +504,7 @@ def render_mixer(base_url, job_id, stems_list):
     """
     components.html(html_code, height=height)
 
+
 # --- DISPLAY RESULTS ---
 if "results" in st.session_state and st.session_state["results"]:
     results = st.session_state["results"]
@@ -444,19 +531,41 @@ if "results" in st.session_state and st.session_state["results"]:
     for w in res.get("warnings", []):
         st.warning(w)
 
-    c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 2])
-    c1.metric("BPM", meta.get("bpm", "-"))
-    c2.metric("Key", meta.get("key", "-"))
+    c1, c2, c3, c4, c5, c6 = st.columns([1, 1, 1, 1, 1, 2])
+    bpm_delta = f"{meta['tempo_pct']:+.0f}%" if meta.get("tempo_pct") else None
+    key_delta = f"{meta['transpose_semitones']:+d} st" if meta.get("transpose_semitones") else None
+    c1.metric("BPM", meta.get("bpm", "-"), delta=bpm_delta)
+    c2.metric("Key", meta.get("key", "-"), delta=key_delta)
     c3.metric("Count-In", f"+{meta.get('count_in_seconds', 0)}s" if meta.get("count_in_added") else "Off")
-    c4.metric("Time", format_duration(meta.get("process_seconds")))
-    with c5:
+    lufs_val = f"{meta['lufs_target']:.1f}" if meta.get("lufs_target") is not None else (
+        f"{meta['lufs_measured']:.1f}" if meta.get("lufs_measured") is not None else "-"
+    )
+    lufs_delta = f"{meta['lufs_gain_db']:+.1f} dB" if meta.get("lufs_target") is not None else None
+    c4.metric("LUFS", lufs_val, delta=lufs_delta)
+    c5.metric("Time", format_duration(meta.get("process_seconds")))
+    with c6:
         st.write("")
         st.link_button(
-            "Download All (Stems + MIDI ZIP)",
+            "Download All (Stems + MIDI + Chords ZIP)",
             f"{base}/download/{jid}",
             use_container_width=True
         )
 
+    # --- SONG STRUCTURE & CHORD CHART ---
+    sections = meta.get("sections", [])
+    chords_text = meta.get("chords_text", "")
+    if sections or chords_text:
+        st.subheader("Song Structure & Chord Chart")
+        if sections:
+            sec_chips = " • ".join([f"**{s['label']}** (`{fmt_mmss(s['start'])}`)" for s in sections])
+            st.markdown(sec_chips)
+        if chords_text:
+            with st.expander("View / Copy Chord Chart (chords.txt)", expanded=True):
+                st.code(chords_text, language="text")
+                if "chords.txt" in res.get("docs", []):
+                    st.link_button("Download chords.txt", f"{base}/file/{jid}/docs/chords.txt")
+
+    # --- MULTITRACK MIXER ---
     st.subheader("Multitrack Mixer")
     should_skip = st.session_state.get("skip_mixer_autoload", False)
     if should_skip and jid not in st.session_state["loaded_mixers"]:
@@ -465,7 +574,7 @@ if "results" in st.session_state and st.session_state["results"]:
             st.session_state["loaded_mixers"].add(jid)
             st.rerun()
     else:
-        st.caption("Tip: Click, No Vocals, No Lead Vocals, and full Drums/Vocals (when split) are muted by default to prevent doubling.")
+        st.caption("Tip: Click, Guide, Live L/R Split, No Vocals, No Lead Vocals, Minus-One, and full Drums/Vocals (when split) are muted by default.")
         render_mixer(base, jid, res["stems"])
 
     st.subheader("Download Individual Stems")
