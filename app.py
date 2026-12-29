@@ -17,6 +17,13 @@ with st.sidebar:
     ).rstrip("/")
 
     audio_format = st.radio("Output Format", ["mp3", "wav"], index=0)
+    model_choice = st.radio(
+        "Stem Mode",
+        ["6 Stems (+ Guitar & Piano)", "4 Stems (Standard)"],
+        index=0
+    )
+    model_name = "htdemucs_6s" if "6 Stems" in model_choice else "htdemucs"
+    split_drums = st.checkbox("Split Drum Kit (Kick, Snare, Toms, HH, Ride, Crash)", value=True)
     add_click = st.checkbox("Generate Smart Click Track", value=True)
     extract_midi = st.checkbox(
         "Extract MIDI (Bass, Other, Vocals)",
@@ -51,6 +58,8 @@ if uploaded_file is not None:
                 files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
                 data = {
                     "audio_format": audio_format,
+                    "model_name": model_name,
+                    "split_drums": str(split_drums).lower(),
                     "add_click": str(add_click).lower(),
                     "extract_midi": str(extract_midi).lower(),
                 }
@@ -85,15 +94,16 @@ if uploaded_file is not None:
 
 # --- MULTITRACK MIXER (DIRECT STREAM FROM COLAB) ---
 def render_mixer(base_url, job_id, stems_list):
-    order = ["vocals", "drums", "bass", "other", "click"]
+    order = ["vocals", "guitar", "piano", "bass", "other", "drums", "kick", "snare", "toms", "hh", "ride", "crash", "click"]
     colors = {
-        "vocals": "#f43f5e",
-        "drums": "#f59e0b",
-        "bass": "#3b82f6",
-        "other": "#10b981",
+        "vocals": "#f43f5e", "guitar": "#ec4899", "piano": "#06b6d4",
+        "bass": "#3b82f6", "other": "#10b981", "drums": "#f59e0b",
+        "kick": "#ef4444", "snare": "#f97316", "toms": "#eab308",
+        "hh": "#84cc16", "ride": "#14b8a6", "crash": "#6366f1",
         "click": "#a855f7",
     }
     stem_map = {f.rsplit(".", 1)[0]: f for f in stems_list}
+    has_split_drums = "kick" in stem_map
     tracks_payload = []
     for name in order:
         if name in stem_map:
@@ -101,7 +111,7 @@ def render_mixer(base_url, job_id, stems_list):
                 "name": name.upper(),
                 "color": colors.get(name, "#64748b"),
                 "url": f"{base_url}/file/{job_id}/stems/{stem_map[name]}",
-                "defaultMuted": (name == "click")
+                "defaultMuted": (name == "click") or (name == "drums" and has_split_drums)
             })
 
     tracks_json = json.dumps(tracks_payload)
@@ -317,10 +327,10 @@ if "result" in st.session_state:
     render_mixer(base, jid, res["stems"])
 
     st.subheader("Download Individual Stems")
-    cols = st.columns(len(res["stems"]))
+    cols = st.columns(4)
     for idx, fname in enumerate(res["stems"]):
         label = fname.rsplit(".", 1)[0].capitalize()
-        with cols[idx]:
+        with cols[idx % 4]:
             st.link_button(label, f"{base}/file/{jid}/stems/{fname}", use_container_width=True)
 
     if res["midi"]:
