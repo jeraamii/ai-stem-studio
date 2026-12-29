@@ -6,7 +6,7 @@ import streamlit.components.v1 as components
 
 st.set_page_config(page_title="StemFlow AI", layout="wide")
 st.title("StemFlow AI")
-st.caption("Batch Stem Separator • No-Vocals Mix • Accented Click & Tempo Map • Multitrack Mixer")
+st.caption("Sequencer-Grade Stem Separator • Live Backing Track • Drum GM MIDI • Accented Click & Tempo Map")
 
 if "loaded_mixers" not in st.session_state:
     st.session_state["loaded_mixers"] = set()
@@ -30,24 +30,38 @@ with st.sidebar:
 
     no_vocals_label = st.selectbox(
         "Auto No-Vocals (Instrumental)",
-        ["Fast (FFmpeg Sum ~3s)", "Clean (BS-RoFormer ~20s)", "Off"],
+        ["Clean (BS-RoFormer FP16)", "Fast (FFmpeg Sum ~3s)", "Off"],
         index=0
     )
-    if no_vocals_label.startswith("Fast"):
-        no_vocals_mode = "fast"
-    elif no_vocals_label.startswith("Clean"):
+    if no_vocals_label.startswith("Clean"):
         no_vocals_mode = "clean"
+    elif no_vocals_label.startswith("Fast"):
+        no_vocals_mode = "fast"
     else:
         no_vocals_mode = "off"
 
+    split_lead_backing = st.checkbox(
+        "Split Lead vs Backing Vocals (+ Live Backing Track)",
+        value=False,
+        help="Generates lead_vocals, backing_vocals, and no_lead_vocals (stage-ready backing track keeping harmonies intact)."
+    )
+
+    st.divider()
+    st.subheader("Sequencer & DAW Outputs")
     add_click = st.checkbox("Generate 44.1 kHz Accented Click + Tempo Map", value=True)
     add_count_in = st.checkbox(
         "Add 1-Bar Count-In (Syncs all stems & MIDI)",
         value=False,
         disabled=not add_click
     )
+    extract_drum_midi = st.checkbox(
+        "Extract Drum-to-MIDI (GM Map -> drums.mid)",
+        value=True,
+        disabled=not split_drums,
+        help="Converts 6 drum stems into a single drums.mid file (Channel 10, velocity, high/mid/low toms, open/closed HH). ~2s."
+    )
     extract_midi = st.checkbox(
-        "Extract MIDI (Bass, Guitar, Piano, Other, Vocals)",
+        "Extract Melody MIDI (Bass, Guitar, Piano, Other, Vocals)",
         value=False,
         help="Adds ~25-45 seconds per track on L4 GPU."
     )
@@ -57,12 +71,12 @@ with st.sidebar:
     skip_mixer_autoload = st.checkbox(
         "Drive-Only Fast Mode (Skip Mixer Auto-Load)",
         value=False,
-        help="Skip downloading stems to browser mixer automatically; you can still load the mixer manually per track."
+        help="Skip automatically loading stems into the browser mixer; you can still load the mixer manually per track."
     )
     save_zip_to_drive = st.checkbox(
         "Also save duplicate .ZIP to Google Drive",
         value=False,
-        help="Raw stems/ and midi/ folders are already saved to Drive. Keep unchecked to save Drive quota."
+        help="Raw stems/ and midi/ folders are already saved to Drive. Keep unchecked to save Drive storage."
     )
 
     if st.button("Test Backend Connection", use_container_width=True):
@@ -74,7 +88,9 @@ with st.sidebar:
                 if r.status_code == 200:
                     h = r.json()
                     drive_txt = "Drive mounted" if h.get("drive_mounted") else "Drive NOT mounted"
-                    st.success(f"Connected to Colab backend ({drive_txt}).")
+                    pf = h.get("perf_flags", {})
+                    fp16_txt = "FP16 ON" if pf.get("autocast") else "FP16 default"
+                    st.success(f"Connected ({drive_txt} • {fp16_txt}).")
                 else:
                     st.error(f"Connection failed (Status: {r.status_code}).")
             except Exception as e:
@@ -104,8 +120,10 @@ if uploaded_files:
                         "model_name": model_name,
                         "split_drums": str(split_drums).lower(),
                         "no_vocals_mode": no_vocals_mode,
+                        "split_lead_backing": str(split_lead_backing).lower(),
                         "add_click": str(add_click).lower(),
                         "add_count_in": str(add_count_in and add_click).lower(),
+                        "extract_drum_midi": str(extract_drum_midi and split_drums).lower(),
                         "extract_midi": str(extract_midi).lower(),
                         "save_zip_to_drive": str(save_zip_to_drive).lower(),
                     }
@@ -161,9 +179,10 @@ if uploaded_files:
                     st.session_state["results"] = completed_results
                     st.session_state["loaded_mixers"] = set()
                     st.session_state["skip_mixer_autoload"] = skip_mixer_autoload
-                    st.success(f"Selesai memproses {len(completed_results)}/{len(batch_jobs)} lagu.")
+                    track_word = "track" if len(batch_jobs) == 1 else "tracks"
+                    st.success(f"Completed {len(completed_results)}/{len(batch_jobs)} {track_word}.")
                 for fj in failed_jobs:
-                    st.error(f"Gagal memproses {fj['track_name']}: {fj.get('error')}")
+                    st.error(f"Failed to process {fj['track_name']}: {fj.get('error')}")
 
             except Exception as e:
                 status_box.error(f"An error occurred: {e}")
@@ -171,26 +190,33 @@ if uploaded_files:
 # --- MULTITRACK MIXER (DIRECT STREAM FROM COLAB) ---
 def render_mixer(base_url, job_id, stems_list):
     order = [
-        "vocals", "no_vocals", "guitar", "piano", "bass", "other",
+        "vocals", "lead_vocals", "backing_vocals", "no_lead_vocals", "no_vocals",
+        "guitar", "piano", "bass", "other",
         "drums", "kick", "snare", "toms", "hh", "ride", "crash", "click"
     ]
     colors = {
-        "vocals": "#f43f5e", "no_vocals": "#94a3b8", "guitar": "#ec4899", "piano": "#06b6d4",
-        "bass": "#3b82f6", "other": "#10b981", "drums": "#f59e0b",
-        "kick": "#ef4444", "snare": "#f97316", "toms": "#eab308",
-        "hh": "#84cc16", "ride": "#14b8a6", "crash": "#6366f1",
-        "click": "#a855f7",
+        "vocals": "#f43f5e", "lead_vocals": "#fb7185", "backing_vocals": "#fda4af",
+        "no_lead_vocals": "#cbd5e1", "no_vocals": "#94a3b8",
+        "guitar": "#ec4899", "piano": "#06b6d4", "bass": "#3b82f6", "other": "#10b981",
+        "drums": "#f59e0b", "kick": "#ef4444", "snare": "#f97316", "toms": "#eab308",
+        "hh": "#84cc16", "ride": "#14b8a6", "crash": "#6366f1", "click": "#a855f7",
     }
     stem_map = {f.rsplit(".", 1)[0]: f for f in stems_list}
     has_split_drums = "kick" in stem_map
+    has_split_vocals = "lead_vocals" in stem_map
     tracks_payload = []
     for name in order:
         if name in stem_map:
+            default_muted = (
+                (name in ["click", "no_vocals", "no_lead_vocals"])
+                or (name == "drums" and has_split_drums)
+                or (name == "vocals" and has_split_vocals)
+            )
             tracks_payload.append({
                 "name": name.replace("_", " ").upper(),
                 "color": colors.get(name, "#64748b"),
                 "url": f"{base_url}/file/{job_id}/stems/{stem_map[name]}",
-                "defaultMuted": (name in ["click", "no_vocals"]) or (name == "drums" and has_split_drums)
+                "defaultMuted": default_muted,
             })
 
     tracks_json = json.dumps(tracks_payload)
@@ -206,7 +232,7 @@ def render_mixer(base_url, job_id, stems_list):
       .seek {{ flex: 1; accent-color: #58a6ff; cursor: pointer; }}
       .time {{ font-family: monospace; font-size: 13px; color: #8b949e; min-width: 95px; text-align: right; }}
       .track {{ display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #0d1117; border-radius: 8px; margin-bottom: 8px; border-left: 4px solid #58a6ff; }}
-      .track-name {{ width: 96px; font-weight: 700; font-size: 12px; letter-spacing: 0.5px; }}
+      .track-name {{ width: 125px; font-weight: 700; font-size: 12px; letter-spacing: 0.4px; }}
       .btn-ms {{ width: 32px; height: 32px; border-radius: 6px; border: 1px solid #30363d; background: #21262d; color: #c9d1d9; font-weight: 700; cursor: pointer; }}
       .btn-ms.mute-on {{ background: #da3633; color: white; border-color: #da3633; }}
       .btn-ms.solo-on {{ background: #d29922; color: black; border-color: #d29922; }}
@@ -408,11 +434,12 @@ if "results" in st.session_state and st.session_state["results"]:
     for w in res.get("warnings", []):
         st.warning(w)
 
-    c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
+    c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 2])
     c1.metric("BPM", meta.get("bpm", "-"))
     c2.metric("Key", meta.get("key", "-"))
     c3.metric("Count-In", f"+{meta.get('count_in_seconds', 0)}s" if meta.get("count_in_added") else "Off")
-    with c4:
+    c4.metric("Time", f"{meta.get('process_seconds', '-')}s")
+    with c5:
         st.write("")
         st.link_button(
             "Download All (Stems + MIDI ZIP)",
@@ -423,12 +450,12 @@ if "results" in st.session_state and st.session_state["results"]:
     st.subheader("Multitrack Mixer")
     should_skip = st.session_state.get("skip_mixer_autoload", False)
     if should_skip and jid not in st.session_state["loaded_mixers"]:
-        st.info("Drive-Only Fast Mode aktif — mixer tidak di-load otomatis agar hemat waktu.")
+        st.info("Drive-Only Fast Mode is enabled — mixer auto-load is skipped to save time.")
         if st.button("Load Multitrack Mixer for this Track", key=f"load_mx_{jid}"):
             st.session_state["loaded_mixers"].add(jid)
             st.rerun()
     else:
-        st.caption("Tip: Click, No Vocals, dan Drums utama (jika di-split) otomatis muted agar tidak dobel suara.")
+        st.caption("Tip: Click, No Vocals, No Lead Vocals, and full Drums/Vocals (when split) are muted by default to prevent doubling.")
         render_mixer(base, jid, res["stems"])
 
     st.subheader("Download Individual Stems")
