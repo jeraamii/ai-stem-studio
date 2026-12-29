@@ -6,7 +6,10 @@ import streamlit.components.v1 as components
 
 st.set_page_config(page_title="StemFlow AI", layout="wide")
 st.title("StemFlow AI")
-st.caption("Stem Separator • Multitrack Mixer • BPM & Key Detection • Audio-to-MIDI")
+st.caption("Batch Stem Separator • No-Vocals Mix • Accented Click & Tempo Map • Multitrack Mixer")
+
+if "loaded_mixers" not in st.session_state:
+    st.session_state["loaded_mixers"] = set()
 
 # --- SIDEBAR ---
 with st.sidebar:
@@ -24,11 +27,42 @@ with st.sidebar:
     )
     model_name = "htdemucs_6s" if "6 Stems" in model_choice else "htdemucs"
     split_drums = st.checkbox("Split Drum Kit (Kick, Snare, Toms, HH, Ride, Crash)", value=True)
-    add_click = st.checkbox("Generate Smart Click Track", value=True)
-    extract_midi = st.checkbox(
-        "Extract MIDI",
+
+    no_vocals_label = st.selectbox(
+        "Auto No-Vocals (Instrumental)",
+        ["Fast (FFmpeg Sum ~3s)", "Clean (BS-RoFormer ~20s)", "Off"],
+        index=0
+    )
+    if no_vocals_label.startswith("Fast"):
+        no_vocals_mode = "fast"
+    elif no_vocals_label.startswith("Clean"):
+        no_vocals_mode = "clean"
+    else:
+        no_vocals_mode = "off"
+
+    add_click = st.checkbox("Generate 44.1 kHz Accented Click + Tempo Map", value=True)
+    add_count_in = st.checkbox(
+        "Add 1-Bar Count-In (Syncs all stems & MIDI)",
         value=False,
-        help="Adds approximately 20-40 seconds to processing time."
+        disabled=not add_click
+    )
+    extract_midi = st.checkbox(
+        "Extract MIDI (Bass, Guitar, Piano, Other, Vocals)",
+        value=False,
+        help="Adds ~25-45 seconds per track on L4 GPU."
+    )
+
+    st.divider()
+    st.subheader("Workflow & Storage")
+    skip_mixer_autoload = st.checkbox(
+        "Drive-Only Fast Mode (Skip Mixer Auto-Load)",
+        value=False,
+        help="Skip downloading stems to browser mixer automatically; you can still load the mixer manually per track."
+    )
+    save_zip_to_drive = st.checkbox(
+        "Also save duplicate .ZIP to Google Drive",
+        value=False,
+        help="Raw stems/ and midi/ folders are already saved to Drive. Keep unchecked to save Drive quota."
     )
 
     if st.button("Test Backend Connection", use_container_width=True):
@@ -38,65 +72,110 @@ with st.sidebar:
             try:
                 r = requests.get(f"{api_url}/health", timeout=5)
                 if r.status_code == 200:
-                    st.success("Connected to Colab backend.")
+                    h = r.json()
+                    drive_txt = "Drive mounted" if h.get("drive_mounted") else "Drive NOT mounted"
+                    st.success(f"Connected to Colab backend ({drive_txt}).")
                 else:
                     st.error(f"Connection failed (Status: {r.status_code}).")
             except Exception as e:
                 st.error(f"Connection error: {e}")
 
-# --- UPLOAD & PROCESS ---
-uploaded_file = st.file_uploader("Upload audio file (MP3 / WAV / M4A)", type=["mp3", "wav", "m4a"])
+# --- UPLOAD & BATCH PROCESS ---
+uploaded_files = st.file_uploader(
+    "Upload audio file(s) — supports single track or full setlist (MP3 / WAV / M4A)",
+    type=["mp3", "wav", "m4a"],
+    accept_multiple_files=True
+)
 
-if uploaded_file is not None:
-    if st.button("Process Track", type="primary", use_container_width=True):
+if uploaded_files:
+    btn_label = f"Process {len(uploaded_files)} Track{'s' if len(uploaded_files) > 1 else ''}"
+    if st.button(btn_label, type="primary", use_container_width=True):
         if not api_url:
             st.error("Please paste your Cloudflare URL from Colab in the left sidebar.")
         else:
             status_box = st.empty()
+            batch_jobs = []
             try:
-                status_box.info("Uploading audio to Colab backend...")
-                files = {"file": (uploaded_file.name, uploaded_file.getvalue(), uploaded_file.type)}
-                data = {
-                    "audio_format": audio_format,
-                    "model_name": model_name,
-                    "split_drums": str(split_drums).lower(),
-                    "add_click": str(add_click).lower(),
-                    "extract_midi": str(extract_midi).lower(),
-                }
-                res = requests.post(f"{api_url}/separate", files=files, data=data, timeout=60)
-                res.raise_for_status()
-                job_id = res.json()["job_id"]
+                for idx, uf in enumerate(uploaded_files, start=1):
+                    status_box.info(f"Uploading ({idx}/{len(uploaded_files)}): {uf.name}...")
+                    files = {"file": (uf.name, uf.getvalue(), uf.type)}
+                    data = {
+                        "audio_format": audio_format,
+                        "model_name": model_name,
+                        "split_drums": str(split_drums).lower(),
+                        "no_vocals_mode": no_vocals_mode,
+                        "add_click": str(add_click).lower(),
+                        "add_count_in": str(add_count_in and add_click).lower(),
+                        "extract_midi": str(extract_midi).lower(),
+                        "save_zip_to_drive": str(save_zip_to_drive).lower(),
+                    }
+                    res = requests.post(f"{api_url}/separate", files=files, data=data, timeout=120)
+                    res.raise_for_status()
+                    batch_jobs.append({
+                        "job_id": res.json()["job_id"],
+                        "track_name": uf.name.rsplit(".", 1)[0],
+                        "status": "queued",
+                        "stage": "Queued (waiting for GPU)...",
+                    })
+
+                completed_results = []
+                failed_jobs = []
 
                 while True:
-                    st_res = requests.get(f"{api_url}/status/{job_id}", timeout=15)
-                    st_res.raise_for_status()
-                    info = st_res.json()
+                    all_finished = True
+                    lines = []
+                    for job in batch_jobs:
+                        if job["status"] not in ("done", "error"):
+                            st_res = requests.get(f"{api_url}/status/{job['job_id']}", timeout=15)
+                            st_res.raise_for_status()
+                            info = st_res.json()
+                            job["status"] = info["status"]
+                            job["stage"] = info.get("stage", "")
+                            if info["status"] == "done":
+                                completed_results.append({
+                                    "job_id": job["job_id"],
+                                    "api_url": api_url,
+                                    "track_name": job["track_name"],
+                                    "metadata": info.get("metadata", {}),
+                                    "stems": info.get("stems", []),
+                                    "midi": info.get("midi", []),
+                                    "warnings": info.get("warnings", []),
+                                    "saved_to_drive": info.get("saved_to_drive", False),
+                                })
+                            elif info["status"] == "error":
+                                job["error"] = info.get("error", "Unknown error")
+                                failed_jobs.append(job)
+                            else:
+                                all_finished = False
 
-                    if info["status"] == "done":
-                        st.session_state["result"] = {
-                            "job_id": job_id,
-                            "api_url": api_url,
-                            "track_name": uploaded_file.name.rsplit(".", 1)[0],
-                            "metadata": info.get("metadata", {}),
-                            "stems": info.get("stems", []),
-                            "midi": info.get("midi", []),
-                        }
-                        status_box.success("Processing complete. Mixer is ready.")
+                        icon = "✅" if job["status"] == "done" else ("❌" if job["status"] == "error" else "⏳")
+                        detail = job.get("error") if job["status"] == "error" else job["stage"]
+                        lines.append(f"{icon} **{job['track_name']}** — {detail}")
+
+                    status_box.markdown("\n\n".join(lines))
+                    if all_finished:
                         break
-                    elif info["status"] == "error":
-                        status_box.error(f"Backend error: {info.get('error')}")
-                        break
-                    else:
-                        status_box.info(f"Processing on Colab GPU: {info.get('stage')}")
-                        time.sleep(3)
+                    time.sleep(3)
+
+                if completed_results:
+                    st.session_state["results"] = completed_results
+                    st.session_state["loaded_mixers"] = set()
+                    st.session_state["skip_mixer_autoload"] = skip_mixer_autoload
+                    st.success(f"Selesai memproses {len(completed_results)}/{len(batch_jobs)} lagu.")
+                for fj in failed_jobs:
+                    st.error(f"Gagal memproses {fj['track_name']}: {fj.get('error')}")
+
             except Exception as e:
                 status_box.error(f"An error occurred: {e}")
 
 # --- MULTITRACK MIXER (DIRECT STREAM FROM COLAB) ---
 def render_mixer(base_url, job_id, stems_list):
-    order = ["vocals", "guitar", "piano", "bass", "other", "drums", "kick", "snare", "toms", "hh", "ride", "crash", "click"]
+    order = [
+        "vocals", "no_vocals", "guitar", "piano", "bass", "other",
+        "drums", "kick", "snare", "toms", "hh", "ride", "crash", "click"
+    ]
     colors = {
-        "vocals": "#f43f5e", "guitar": "#ec4899", "piano": "#06b6d4",
+        "vocals": "#f43f5e", "no_vocals": "#94a3b8", "guitar": "#ec4899", "piano": "#06b6d4",
         "bass": "#3b82f6", "other": "#10b981", "drums": "#f59e0b",
         "kick": "#ef4444", "snare": "#f97316", "toms": "#eab308",
         "hh": "#84cc16", "ride": "#14b8a6", "crash": "#6366f1",
@@ -108,10 +187,10 @@ def render_mixer(base_url, job_id, stems_list):
     for name in order:
         if name in stem_map:
             tracks_payload.append({
-                "name": name.upper(),
+                "name": name.replace("_", " ").upper(),
                 "color": colors.get(name, "#64748b"),
                 "url": f"{base_url}/file/{job_id}/stems/{stem_map[name]}",
-                "defaultMuted": (name == "click") or (name == "drums" and has_split_drums)
+                "defaultMuted": (name in ["click", "no_vocals"]) or (name == "drums" and has_split_drums)
             })
 
     tracks_json = json.dumps(tracks_payload)
@@ -127,7 +206,7 @@ def render_mixer(base_url, job_id, stems_list):
       .seek {{ flex: 1; accent-color: #58a6ff; cursor: pointer; }}
       .time {{ font-family: monospace; font-size: 13px; color: #8b949e; min-width: 95px; text-align: right; }}
       .track {{ display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #0d1117; border-radius: 8px; margin-bottom: 8px; border-left: 4px solid #58a6ff; }}
-      .track-name {{ width: 80px; font-weight: 700; font-size: 13px; letter-spacing: 0.5px; }}
+      .track-name {{ width: 96px; font-weight: 700; font-size: 12px; letter-spacing: 0.5px; }}
       .btn-ms {{ width: 32px; height: 32px; border-radius: 6px; border: 1px solid #30363d; background: #21262d; color: #c9d1d9; font-weight: 700; cursor: pointer; }}
       .btn-ms.mute-on {{ background: #da3633; color: white; border-color: #da3633; }}
       .btn-ms.solo-on {{ background: #d29922; color: black; border-color: #d29922; }}
@@ -304,17 +383,36 @@ def render_mixer(base_url, job_id, stems_list):
     components.html(html_code, height=height)
 
 # --- DISPLAY RESULTS ---
-if "result" in st.session_state:
-    res = st.session_state["result"]
+if "results" in st.session_state and st.session_state["results"]:
+    results = st.session_state["results"]
+    st.divider()
+
+    if len(results) > 1:
+        track_names = [r["track_name"] for r in results]
+        selected_idx = st.selectbox(
+            "Select Track",
+            range(len(results)),
+            format_func=lambda i: track_names[i]
+        )
+        res = results[selected_idx]
+    else:
+        res = results[0]
+
     base = res["api_url"]
     jid = res["job_id"]
     meta = res["metadata"]
 
-    st.divider()
-    c1, c2, c3 = st.columns([1, 1, 2])
+    if res.get("saved_to_drive"):
+        st.caption(f"Saved to Google Drive: `MyDrive/StemFlow_Output/{res['track_name']}`")
+
+    for w in res.get("warnings", []):
+        st.warning(w)
+
+    c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
     c1.metric("BPM", meta.get("bpm", "-"))
     c2.metric("Key", meta.get("key", "-"))
-    with c3:
+    c3.metric("Count-In", f"+{meta.get('count_in_seconds', 0)}s" if meta.get("count_in_added") else "Off")
+    with c4:
         st.write("")
         st.link_button(
             "Download All (Stems + MIDI ZIP)",
@@ -323,19 +421,26 @@ if "result" in st.session_state:
         )
 
     st.subheader("Multitrack Mixer")
-    st.caption("Tip: The click track is muted by default. Click 'M' to toggle the metronome.")
-    render_mixer(base, jid, res["stems"])
+    should_skip = st.session_state.get("skip_mixer_autoload", False)
+    if should_skip and jid not in st.session_state["loaded_mixers"]:
+        st.info("Drive-Only Fast Mode aktif — mixer tidak di-load otomatis agar hemat waktu.")
+        if st.button("Load Multitrack Mixer for this Track", key=f"load_mx_{jid}"):
+            st.session_state["loaded_mixers"].add(jid)
+            st.rerun()
+    else:
+        st.caption("Tip: Click, No Vocals, dan Drums utama (jika di-split) otomatis muted agar tidak dobel suara.")
+        render_mixer(base, jid, res["stems"])
 
     st.subheader("Download Individual Stems")
     cols = st.columns(4)
     for idx, fname in enumerate(res["stems"]):
-        label = fname.rsplit(".", 1)[0].capitalize()
+        label = fname.rsplit(".", 1)[0].replace("_", " ").title()
         with cols[idx % 4]:
             st.link_button(label, f"{base}/file/{jid}/stems/{fname}", use_container_width=True)
 
     if res["midi"]:
         st.subheader("Download MIDI (DAW-Ready)")
-        mcols = st.columns(len(res["midi"]))
+        mcols = st.columns(4)
         for idx, mname in enumerate(res["midi"]):
-            with mcols[idx]:
+            with mcols[idx % 4]:
                 st.link_button(mname, f"{base}/file/{jid}/midi/{mname}", use_container_width=True)
