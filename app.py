@@ -26,7 +26,7 @@ with st.sidebar:
     split_drums = st.checkbox("Split Drum Kit (Kick, Snare, Toms, HH, Ride, Crash)", value=True)
     add_click = st.checkbox("Generate Smart Click Track", value=True)
     extract_midi = st.checkbox(
-        "Extract MIDI (Bass, Other, Vocals)",
+        "Extract MIDI",
         value=False,
         help="Adds approximately 20-40 seconds to processing time."
     )
